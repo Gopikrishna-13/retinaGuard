@@ -8,13 +8,35 @@ export async function healthCheck() {
   return res.json();
 }
 
+/** Stage 1 — biomarkers only, no image required */
+export async function predictBiomarker(
+  biomarkers: BiomarkerInput,
+): Promise<PredictionResponse> {
+  const res = await fetch(`${API_BASE}/predict/biomarker`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ biomarkers }),
+  });
+
+  if (!res.ok) {
+    let message = "Biomarker prediction failed";
+    try {
+      const payload = await res.json();
+      if (payload?.detail) message = String(payload.detail);
+    } catch {}
+    throw new Error(message);
+  }
+
+  return (await res.json()) as PredictionResponse;
+}
+
+/** Stage 2 / Unified — biomarkers + retinal image */
 export async function predictUnified(
   imageFile: File,
   biomarkers: BiomarkerInput,
 ): Promise<PredictionResponse> {
   const form = new FormData();
   form.append("file", imageFile);
-
   for (const [key, value] of Object.entries(biomarkers)) {
     form.append(key, String(value));
   }
@@ -28,11 +50,8 @@ export async function predictUnified(
     let message = "Unified prediction failed";
     try {
       const payload = await res.json();
-      if (payload?.detail) {
-        message = String(payload.detail);
-      }
-    } catch {
-    }
+      if (payload?.detail) message = String(payload.detail);
+    } catch {}
     throw new Error(message);
   }
 
@@ -45,7 +64,6 @@ export async function downloadUnifiedReport(
 ): Promise<void> {
   const form = new FormData();
   form.append("file", imageFile);
-
   for (const [key, value] of Object.entries(biomarkers)) {
     form.append(key, String(value));
   }
@@ -59,11 +77,8 @@ export async function downloadUnifiedReport(
     let message = "Failed to generate PDF report";
     try {
       const payload = await res.json();
-      if (payload?.detail) {
-        message = String(payload.detail);
-      }
-    } catch {
-    }
+      if (payload?.detail) message = String(payload.detail);
+    } catch {}
     throw new Error(message);
   }
 

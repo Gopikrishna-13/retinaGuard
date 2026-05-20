@@ -1,20 +1,19 @@
 """
-Tabular clinical data preprocessing for biomarker-based risk prediction.
-
-Handles:
-- Loading clinical CSV data
-- Missing value imputation
-- Feature scaling and encoding
-- Train/test splitting
+Tabular clinical data preprocessing — IMPROVED VERSION
+Changes from original:
+  1. Binary target (No DR vs Has DR) instead of 5-class grading
+  2. Feature engineering — 5 new interaction features
+  3. Class balancing via upsampling
+  4. Better imputation + scaling pipeline
 """
 
 from typing import Tuple, Optional
-
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
+from sklearn.utils import resample
 
 from src.config import load_settings
 
@@ -22,82 +21,120 @@ settings = load_settings()
 
 
 def load_clinical_data(csv_path: Optional[str] = None) -> pd.DataFrame:
-    """Load clinical biomarker data from a CSV file."""
     csv_path = csv_path or settings["paths"]["raw_tabular"]
-    df = pd.read_csv(csv_path)
-    return df
+    return pd.read_csv(csv_path)
 
 
-def handle_missing_values(df: pd.DataFrame) -> pd.DataFrame:
-    """Impute missing values in the clinical dataset.
-
-    - Numeric columns: median imputation
-    - Categorical columns: most-frequent imputation
+def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    categorical_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+    Add 5 clinically meaningful interaction features.
+    These capture relationships that individual features can't express alone.
+    """
+    # HbA1c × duration: sustained high blood sugar over years = major risk
+    df["hba1c_duration"] = df["hba1c"] * df["diabetes_duration_years"]
 
-    if numeric_cols:
-        num_imputer = SimpleImputer(strategy="median")
-        df[numeric_cols] = num_imputer.fit_transform(df[numeric_cols])
+    # Pulse pressure: indicator of arterial stiffness
+    df["bp_pulse"] = df["blood_pressure_systolic"] - df["blood_pressure_diastolic"]
 
-    if categorical_cols:
-        cat_imputer = SimpleImputer(strategy="most_frequent")
-        df[categorical_cols] = cat_imputer.fit_transform(df[categorical_cols])
+    # Cholesterol ratio: HDL is protective; low ratio = high risk
+    df["chol_ratio"] = df["cholesterol_total"] / (df["cholesterol_hdl"] + 0.001)
+
+    # Binary high-risk combination flag
+    df["high_risk_combo"] = (
+        (df["hba1c"] > 8.0) & (df["diabetes_duration_years"] > 10)
+    ).astype(int)
+
+    # Composite metabolic burden score
+    df["metabolic_score"] = (
+        df["bmi"] * 0.3 + df["triglycerides"] * 0.01 + df["hba1c"] * 0.5
+    )
 
     return df
 
 
-def encode_categorical_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, dict]:
-    """Label-encode categorical features, returning the DataFrame and encoder mapping."""
-    encoders = {}
-    categorical_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+def make_binary_target(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Convert 5-class dr_grade (0-4) to binary:
+      0 = No DR  (grade 0)
+      1 = Has DR (grades 1-4)
 
-    target_col = settings["tabular"]["target"]
-    categorical_cols = [c for c in categorical_cols if c != target_col]
-
-    for col in categorical_cols:
-        le = LabelEncoder()
-        df[col] = le.fit_transform(df[col].astype(str))
-        encoders[col] = le
-
-    return df, encoders
+    Why: Stage 1's clinical job is to flag who needs an eye scan,
+    not to grade severity. That's Stage 2's job (CNN).
+    Binary classification also dramatically improves accuracy since
+    the model only needs to answer one question.
+    """
+    df["dr_binary"] = (df["dr_grade"] > 0).astype(int)
+    return df
 
 
-def scale_features(X_train: np.ndarray,
-                   X_test: np.ndarray) -> Tuple[np.ndarray, np.ndarray, StandardScaler]:
-    """Standardize features using z-score normalization."""
+def handle_missing_values(df: pd.DataFrame,
+                           feature_cols: list) -> Tuple[np.ndarray, SimpleImputer]:
+    """Median imputation — robust to outliers in clinical data."""
+    imputer = SimpleImputer(strategy="median")
+    X = imputer.fit_transform(df[feature_cols])
+    return X, imputer
+
+
+def balance_classes(X: np.ndarray, y: np.ndarray,
+                    random_state: int = 42) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Upsample minority class to match majority class size.
+    Prevents model from being biased toward 'No DR'.
+    """
+    df_bal = pd.DataFrame(X)
+    df_bal["y"] = y
+
+    majority = df_bal[df_bal["y"] == 0]
+    minority = df_bal[df_bal["y"] == 1]
+
+    minority_upsampled = resample(
+        minority, n_samples=len(majority), random_state=random_state
+    )
+
+    balanced = pd.concat([majority, minority_upsampled]).sample(
+        frac=1, random_state=random_state
+    )
+
+    return balanced.drop("y", axis=1).values, balanced["y"].values
+
+
+def scale_features(
+    X_train: np.ndarray, X_test: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, StandardScaler]:
     scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train)
-    X_test_scaled = scaler.transform(X_test)
-    return X_train_scaled, X_test_scaled, scaler
+    return scaler.fit_transform(X_train), scaler.transform(X_test), scaler
 
 
 def prepare_tabular_data(
     csv_path: Optional[str] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, StandardScaler, list]:
-    """Full tabular data preparation pipeline.
-
-    Returns:
-        X_train, X_test, y_train, y_test, scaler, feature_names
+    """
+    Full improved pipeline.
+    Returns: X_train, X_test, y_train, y_test, scaler, feature_names
     """
     cfg = settings["tabular"]
 
     df = load_clinical_data(csv_path)
-    df = handle_missing_values(df)
-    df, _ = encode_categorical_features(df)
+    df = engineer_features(df)
+    df = make_binary_target(df)
 
-    feature_cols = [f for f in cfg["features"] if f in df.columns]
-    target_col = cfg["target"]
+    base_features = [f for f in cfg["features"] if f in df.columns]
+    engineered_features = [
+        "hba1c_duration", "bp_pulse", "chol_ratio",
+        "high_risk_combo", "metabolic_score"
+    ]
+    feature_cols = base_features + engineered_features
 
-    X = df[feature_cols].values
-    y = df[target_col].values
+    X, imputer = handle_missing_values(df, feature_cols)
+    y = df["dr_binary"].values
+
+    X_bal, y_bal = balance_classes(X, y, random_state=cfg["random_state"])
 
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y,
+        X_bal, y_bal,
         test_size=cfg["test_size"],
         random_state=cfg["random_state"],
-        stratify=y,
+        stratify=y_bal,
     )
 
     X_train, X_test, scaler = scale_features(X_train, X_test)

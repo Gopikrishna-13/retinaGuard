@@ -18,6 +18,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Optional
 
+from httpx import request
 import numpy as np
 import joblib
 import cv2
@@ -374,8 +375,19 @@ async def predict_biomarker(request: PredictionRequest):
     if _models["biomarker"] is None:
         raise HTTPException(status_code=503, detail="Biomarker model not loaded.")
 
-    X = _biomarker_to_array(request.biomarkers)
-
+    import pandas as pd
+    b = request.biomarkers
+    df = pd.DataFrame([b.model_dump()])
+    df["hba1c_duration"]  = df["hba1c"] * df["diabetes_duration_years"]
+    df["bp_pulse"]        = df["blood_pressure_systolic"] - df["blood_pressure_diastolic"]
+    df["chol_ratio"]      = df["cholesterol_total"] / (df["cholesterol_hdl"] + 0.001)
+    df["high_risk_combo"] = ((df["hba1c"] > 8.0) & (df["diabetes_duration_years"] > 10)).astype(int)
+    df["metabolic_score"] = df["bmi"] * 0.3 + df["triglycerides"] * 0.01 + df["hba1c"] * 0.5
+    FEATURE_COLS = ["age","bmi","hba1c","blood_pressure_systolic","blood_pressure_diastolic",
+                    "cholesterol_total","cholesterol_hdl","cholesterol_ldl","triglycerides",
+                    "diabetes_duration_years","smoking_status","family_history_dr",
+                    "hba1c_duration","bp_pulse","chol_ratio","high_risk_combo","metabolic_score"]
+    X = df[FEATURE_COLS].values
     if _models["scaler"] is not None:
         X = _models["scaler"].transform(X)
 
