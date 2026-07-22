@@ -387,11 +387,14 @@ async def predict_biomarker(request: PredictionRequest):
                     "cholesterol_total","cholesterol_hdl","cholesterol_ldl","triglycerides",
                     "diabetes_duration_years","smoking_status","family_history_dr",
                     "hba1c_duration","bp_pulse","chol_ratio","high_risk_combo","metabolic_score"]
-    X = df[FEATURE_COLS].values
+    # Scaler was trained without feature names -> pass plain array
+    # LGBMClassifier was trained WITH feature names -> pass named DataFrame
+    X_arr = df[FEATURE_COLS].values
     if _models["scaler"] is not None:
-        X = _models["scaler"].transform(X)
+        X_arr = _models["scaler"].transform(X_arr)
+    X_named = pd.DataFrame(X_arr, columns=FEATURE_COLS)
 
-    proba = predict_biomarker_proba(_models["biomarker"], X)[0]
+    proba = predict_biomarker_proba(_models["biomarker"], X_named)[0]
     grade = int(np.argmax(proba))
     severity_weights = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
     risk_score = float(proba @ severity_weights)

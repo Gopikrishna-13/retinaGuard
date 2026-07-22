@@ -1,7 +1,5 @@
 # Data directories
-data/raw/
-data/processed/
-data/sample_inputs/
+data/
 
 # Saved models
 saved_models/*.pkl

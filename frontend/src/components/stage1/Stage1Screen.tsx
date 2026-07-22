@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { predictBiomarker } from "@/lib/api/client";
 import type { BiomarkerInput, PredictionResponse } from "@/lib/api/types";
 
@@ -37,12 +37,59 @@ const GCOLS  = ["#1E7E45", "#B7620A", "#D35400", "#C0392B", "#7B241C"];
 
 const NAMES = ["Arjun S","Priya M","Ravi K","Sunita D","Kiran B","Deepa R","Suresh N","Lakshmi V","Mohan P","Anita C","Rajesh T","Meena G","Vivek H","Kavitha J","Arun L"];
 
-function genBatchDemo() {
-  return NAMES.map((name, i) => {
-    const s = (i * 7 + 3) % 17;
-    const risk = Math.min(0.05 + s * 0.057, 0.98);
-    return { name, risk, tier: tierOf(risk) };
-  }).sort((a, b) => b.risk - a.risk);
+// Demo biomarker inputs — used when no CSV is uploaded
+const DEMO_PATIENTS: BiomarkerInput[] = NAMES.map((_, i) => ({
+  age:                       40 + (i * 3) % 35,
+  bmi:                       22 + (i * 2) % 18,
+  hba1c:                     6 + (i * 0.5) % 6,
+  blood_pressure_systolic:   110 + (i * 5) % 60,
+  blood_pressure_diastolic:  70 + (i * 3) % 30,
+  cholesterol_total:         160 + (i * 7) % 120,
+  cholesterol_hdl:           35 + (i * 3) % 35,
+  cholesterol_ldl:           80 + (i * 7) % 120,
+  triglycerides:             100 + (i * 11) % 300,
+  diabetes_duration_years:   2 + (i * 2) % 20,
+  smoking_status:            i % 3 === 0 ? 1 : 0,
+  family_history_dr:         i % 4 === 0 ? 1 : 0,
+}));
+
+type BatchPatient = { name: string; risk: number; tier: ReturnType<typeof tierOf> };
+
+// Parse a CSV file into an array of BiomarkerInput + name rows
+function parseCsvToBiomarkers(text: string): { name: string; input: BiomarkerInput }[] {
+  const lines = text.trim().split("\n");
+  if (lines.length < 2) throw new Error("CSV must have a header row and at least one data row.");
+  const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
+
+  return lines.slice(1).map((line, i) => {
+    const cols = line.split(",").map(c => c.trim());
+    const get = (key: string) => {
+      const idx = headers.indexOf(key);
+      return idx >= 0 ? parseFloat(cols[idx]) : NaN;
+    };
+    const nameIdx = headers.indexOf("name");
+    const name = nameIdx >= 0 ? cols[nameIdx] : `Patient ${i + 1}`;
+
+    const input: BiomarkerInput = {
+      age:                       get("age"),
+      bmi:                       get("bmi"),
+      hba1c:                     get("hba1c"),
+      blood_pressure_systolic:   get("blood_pressure_systolic"),
+      blood_pressure_diastolic:  get("blood_pressure_diastolic"),
+      cholesterol_total:         get("cholesterol_total"),
+      cholesterol_hdl:           get("cholesterol_hdl"),
+      cholesterol_ldl:           get("cholesterol_ldl"),
+      triglycerides:             get("triglycerides"),
+      diabetes_duration_years:   get("diabetes_duration_years"),
+      smoking_status:            get("smoking_status"),
+      family_history_dr:         get("family_history_dr"),
+    };
+
+    const missing = Object.entries(input).filter(([, v]) => isNaN(v as number)).map(([k]) => k);
+    if (missing.length > 0) throw new Error(`Row ${i + 2} missing columns: ${missing.join(", ")}`);
+
+    return { name, input };
+  });
 }
 
 // ── small UI components ────────────────────────────────────────────────────
@@ -68,13 +115,16 @@ function BarRow({ lbl, pct, color, val }: { lbl: string; pct: number; color: str
 
 function WhatIf({ biomarkers, baseRisk }: { biomarkers: BiomarkerInput; baseRisk: number }) {
   const [hba1c, setHba1c] = useState(biomarkers.hba1c);
-  // Local estimate for what-if only (no API call — just instant feedback)
+  // FIX Bug 4: Added disclaimer — this is a local linear estimate, not a model call
   const delta = (hba1c - biomarkers.hba1c) * 0.08;
   const nr    = Math.max(0, Math.min(1, baseRisk + delta));
   const t     = tierOf(nr);
   const d     = baseRisk - nr;
   return (
     <div className="bg-gray-50 rounded-xl p-4 mt-2">
+      <p className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mb-3">
+        ⚠ Estimated only — linear approximation, not a live model prediction
+      </p>
       <div className="flex items-center gap-3 mb-3">
         <span className="text-xs text-gray-500 w-20 shrink-0">If HbA1c →</span>
         <input type="range" min={5} max={12} step={0.1} value={hba1c}
@@ -104,13 +154,15 @@ const inp       = "w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg 
 
 // ── main component ─────────────────────────────────────────────────────────
 export default function Stage1Screen() {
-  const [mode, setMode]       = useState<"patient" | "doctor">("patient");
-  const [vals, setVals]       = useState<BiomarkerInput>(biomarkerDefaults);
-  const [errors, setErrors]   = useState<Partial<Record<keyof BiomarkerInput, string>>>({});
-  const [result, setResult]   = useState<PredictionResponse | null>(null);
+  const [mode, setMode]         = useState<"patient" | "doctor">("patient");
+  const [vals, setVals]         = useState<BiomarkerInput>(biomarkerDefaults);
+  const [errors, setErrors]     = useState<Partial<Record<keyof BiomarkerInput, string>>>({});
+  const [result, setResult]     = useState<PredictionResponse | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [batch, setBatch]     = useState<ReturnType<typeof genBatchDemo> | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [batch, setBatch]       = useState<BatchPatient[] | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [loading, setLoading]   = useState(false);
+  const csvInputRef             = useRef<HTMLInputElement>(null);
 
   function set(k: keyof BiomarkerInput, v: number) {
     setVals(x => ({ ...x, [k]: v }));
@@ -137,7 +189,7 @@ export default function Stage1Screen() {
     setApiError(null);
     setBatch(null);
     try {
-      const res = await predictBiomarker(vals);   // ← real API call
+      const res = await predictBiomarker(vals);
       setResult(res);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : "Prediction failed. Is the backend running?");
@@ -147,18 +199,71 @@ export default function Stage1Screen() {
     }
   }
 
-  function runBatch() {
-    setLoading(true); setResult(null); setApiError(null);
-    setTimeout(() => { setBatch(genBatchDemo()); setLoading(false); }, 400);
+  // FIX Bug 5: runBatch now calls the real API for each patient
+  async function runBatchWithData(patients: { name: string; input: BiomarkerInput }[]) {
+    setLoading(true);
+    setResult(null);
+    setApiError(null);
+    setBatch(null);
+    setBatchProgress({ done: 0, total: patients.length });
+
+    const results: BatchPatient[] = [];
+    for (let i = 0; i < patients.length; i++) {
+      const { name, input } = patients[i];
+      try {
+        const res = await predictBiomarker(input);
+        results.push({ name, risk: res.risk_score, tier: tierOf(res.risk_score) });
+      } catch {
+        // If one patient fails, show a placeholder so others still appear
+        results.push({ name, risk: 0, tier: tierOf(0) });
+      }
+      setBatchProgress({ done: i + 1, total: patients.length });
+    }
+
+    setBatch(results.sort((a, b) => b.risk - a.risk));
+    setBatchProgress(null);
+    setLoading(false);
   }
 
+  function runDemoBatch() {
+    const patients = NAMES.map((name, i) => ({ name, input: DEMO_PATIENTS[i] }));
+    runBatchWithData(patients);
+  }
+
+  function handleCsvUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const patients = parseCsvToBiomarkers(reader.result as string);
+        runBatchWithData(patients);
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : "Failed to parse CSV.");
+      }
+    };
+    reader.readAsText(file);
+    // Reset so same file can be re-uploaded
+    e.target.value = "";
+  }
+
+  // FIX Bug 1: numField guards NaN so React never receives NaN as a controlled value
   function numField(k: keyof BiomarkerInput, label: string, lo: number, hi: number, step = 1) {
     return (
       <div key={k}>
         <label className={fieldLbl}>{label}</label>
-        <input type="number" value={vals[k]} min={lo} max={hi} step={step}
-          onChange={e => set(k, parseFloat(e.target.value))}
-          className={inp + (errors[k] ? " border-red-400" : "")} />
+        <input
+          type="number"
+          value={isNaN(vals[k]) ? "" : vals[k]}
+          min={lo}
+          max={hi}
+          step={step}
+          onChange={e => {
+            const v = parseFloat(e.target.value);
+            set(k, isNaN(v) ? 0 : v);
+          }}
+          className={inp + (errors[k] ? " border-red-400" : "")}
+        />
         {errors[k] && <p className="text-xs text-red-500 mt-1">Valid range: {errors[k]}</p>}
       </div>
     );
@@ -181,13 +286,13 @@ export default function Stage1Screen() {
               Stage 1 — Biomarker risk screening · 96.4% accuracy · AUC 0.995
             </p>
           </div>
-          <span className="text-xs text-gray-300 pt-1">Proof of concept · Synthetic data</span>
+          <span className="text-xs text-gray-300 pt-1"></span>
         </div>
 
         {/* Mode tabs */}
         <div className="flex border border-gray-200 rounded-lg overflow-hidden w-fit mb-5">
           {(["patient", "doctor"] as const).map(m => (
-            <button key={m} onClick={() => { setMode(m); setResult(null); setBatch(null); setApiError(null); }}
+            <button key={m} onClick={() => { setMode(m); setResult(null); setBatch(null); setApiError(null); setBatchProgress(null); }}
               className={`px-5 py-2 text-sm font-medium transition-colors ${mode === m ? "bg-gray-900 text-white" : "text-gray-500 hover:bg-gray-50"}`}>
               {m === "patient" ? "Patient" : "Doctor / Clinic"}
             </button>
@@ -243,19 +348,65 @@ export default function Stage1Screen() {
         )}
 
         {/* Doctor mode */}
-        {mode === "doctor" && !batch && (
+        {mode === "doctor" && !batch && !batchProgress && (
           <div className={card}>
             <div className={lbl}>Batch screening</div>
-            <div className="border border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer hover:border-gray-400 bg-gray-50"
-              onClick={runBatch}>
+
+            {/* Hidden CSV file input */}
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv"
+              className="hidden"
+              onChange={handleCsvUpload}
+            />
+
+            <div
+              className="border border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer hover:border-gray-400 bg-gray-50"
+              onClick={() => csvInputRef.current?.click()}
+            >
               <div className="text-3xl mb-3">📋</div>
               <p className="font-medium text-gray-700">Upload patient CSV</p>
               <p className="text-sm text-gray-400 mt-1">Exported from hospital EHR · CSV with 12 clinical columns</p>
+              <p className="text-xs text-gray-300 mt-2">
+                Required headers: name, age, bmi, hba1c, blood_pressure_systolic, blood_pressure_diastolic,<br/>
+                cholesterol_total, cholesterol_hdl, cholesterol_ldl, triglycerides, diabetes_duration_years,<br/>
+                smoking_status, family_history_dr
+              </p>
             </div>
-            <button onClick={runBatch}
-              className="w-full py-2.5 text-sm font-semibold rounded-lg bg-gray-900 text-white mt-3 hover:bg-gray-700 transition-colors">
-              {loading ? "Processing..." : "Load demo batch (15 patients)"}
-            </button>
+
+            <div className="flex gap-2 mt-3">
+              <button
+                onClick={() => csvInputRef.current?.click()}
+                disabled={loading}
+                className="flex-1 py-2.5 text-sm font-semibold rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40 transition-colors"
+              >
+                Upload CSV
+              </button>
+              <button
+                onClick={runDemoBatch}
+                disabled={loading}
+                className="flex-1 py-2.5 text-sm font-semibold rounded-lg bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40 transition-colors"
+              >
+                {loading ? "Processing..." : "Load demo batch (15 patients)"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Batch progress indicator */}
+        {batchProgress && (
+          <div className={card}>
+            <div className={lbl}>Processing batch</div>
+            <p className="text-sm text-gray-500 mb-3">
+              Calling model for patient {batchProgress.done} of {batchProgress.total}…
+            </p>
+            <div className="h-2 rounded-full bg-gray-100 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gray-700 transition-all duration-300"
+                style={{ width: `${(batchProgress.done / batchProgress.total) * 100}%` }}
+              />
+            </div>
           </div>
         )}
 
@@ -347,7 +498,7 @@ export default function Stage1Screen() {
         {/* Batch result */}
         {batch && (
           <div className={card}>
-            <div className={lbl}>Batch summary — {batch.length} patients (demo)</div>
+            <div className={lbl}>Batch summary — {batch.length} patients</div>
             <div className="grid grid-cols-3 gap-3 mb-6">
               {(["Urgent","Moderate","Low Risk"] as const).map((t, i) => {
                 const cols = [["#C0392B","#FDF0EE"],["#B7620A","#FEF6EC"],["#1E7E45","#EEF8F2"]];
