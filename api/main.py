@@ -18,7 +18,6 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from httpx import request
 import numpy as np
 import joblib
 import cv2
@@ -32,7 +31,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import load_settings
 from src.models.biomarker_rf import load_biomarker_model, predict_biomarker_proba
-from src.models.retinal_cnn import load_cnn_model
+from src.models.retinal_cnn_torch import load_cnn_model, predict_fundus
 from src.models.late_fusion import unified_prediction
 from src.explainability.grad_cam import explain_prediction
 from src.data_prep.image_loader import apply_clahe, crop_to_circle
@@ -71,7 +70,7 @@ async def lifespan(app: FastAPI):
 
     bio_path = os.path.join(model_dir, "biomarker_model.pkl")
     scaler_path = os.path.join(model_dir, "biomarker_scaler.pkl")
-    cnn_path = os.path.join(model_dir, "cnn_weights.h5")
+    cnn_path = os.path.join(model_dir, "cnn_weights.pth")
 
     if os.path.exists(bio_path):
         _models["biomarker"] = load_biomarker_model(bio_path)
@@ -387,17 +386,23 @@ async def predict_biomarker(request: PredictionRequest):
                     "cholesterol_total","cholesterol_hdl","cholesterol_ldl","triglycerides",
                     "diabetes_duration_years","smoking_status","family_history_dr",
                     "hba1c_duration","bp_pulse","chol_ratio","high_risk_combo","metabolic_score"]
-    # Scaler was trained without feature names -> pass plain array
-    # LGBMClassifier was trained WITH feature names -> pass named DataFrame
-    X_arr = df[FEATURE_COLS].values
+    X = df[FEATURE_COLS].values
     if _models["scaler"] is not None:
-        X_arr = _models["scaler"].transform(X_arr)
-    X_named = pd.DataFrame(X_arr, columns=FEATURE_COLS)
+        X = _models["scaler"].transform(X)
 
-    proba = predict_biomarker_proba(_models["biomarker"], X_named)[0]
+    proba = predict_biomarker_proba(_models["biomarker"], X)[0]
     grade = int(np.argmax(proba))
     severity_weights = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-    risk_score = float(proba @ severity_weights)
+    # NOTE: predict_biomarker_proba() splits p(Has DR) across grades 1-4 in a
+    # fixed 40/30/20/10 ratio. Dotted with severity_weights, that ratio has a
+    # hard theoretical ceiling of 0.5 (reached only when p(Has DR) == 1.0),
+    # so a maximally-confident "Has DR" case would otherwise never be able to
+    # cross the "Urgent" tier threshold (0.75). Rescale back onto [0, 1] so
+    # the score can span the full range while keeping the same grade
+    # probability breakdown/proportions shown to the user.
+    MAX_ACHIEVABLE_SEVERITY = 0.5  # = 0.40*0.25 + 0.30*0.5 + 0.20*0.75 + 0.10*1.0
+    raw_risk_score = float(proba @ severity_weights)
+    risk_score = min(1.0, raw_risk_score / MAX_ACHIEVABLE_SEVERITY)
     baseline_score, factors = compute_clinical_rule_score(request.biomarkers)
     baseline_recommendation = clinical_recommendation_from_score(baseline_score)
 
@@ -419,23 +424,8 @@ async def predict_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=503, detail="CNN model not loaded.")
 
     contents = await file.read()
-    img_resized = _preprocess_image_for_inference(contents)
-
-    pred = _models["cnn"].predict(np.expand_dims(img_resized, axis=0), verbose=0)[0]
-    grade = int(np.argmax(pred))
-    severity_weights = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-    risk_score = float(pred @ severity_weights)
-    heatmap_b64, overlay_b64 = _generate_gradcam_payload(img_resized, grade)
-
-    return _build_response(
-        grade,
-        risk_score,
-        pred,
-        model_used="cnn",
-        grad_cam_available=True,
-        grad_cam_heatmap=heatmap_b64,
-        grad_cam_overlay=overlay_b64,
-    )
+    result = predict_fundus(_models["cnn"], contents)
+    return PredictionResponse(**result)
 
 
 @app.post("/predict/unified", response_model=PredictionResponse)

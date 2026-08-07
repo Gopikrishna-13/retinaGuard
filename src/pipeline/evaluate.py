@@ -38,7 +38,7 @@ from src.config import load_settings
 from src.data_prep.tabular_prep import prepare_tabular_data
 from src.data_prep.image_loader import load_image_dataset, preprocess_single_image
 from src.models.biomarker_rf import load_biomarker_model, predict_biomarker_proba
-from src.models.retinal_cnn import load_cnn_model
+from src.models.retinal_cnn_torch import load_cnn_model, predict_fundus
 from src.models.late_fusion import unified_prediction
 
 logging.basicConfig(

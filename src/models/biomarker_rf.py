@@ -91,7 +91,7 @@ def predict_biomarker_proba(model, X: np.ndarray) -> np.ndarray:
 def save_biomarker_model(model, path: str = DEFAULT_MODEL_PATH) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     joblib.dump(model, path)
-    print(f"[biomarker_rf] Model saved → {path}")
+    print(f"[biomarker_rf] Model saved -> {path}")
     return path
 
 

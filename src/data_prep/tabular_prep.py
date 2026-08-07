@@ -21,7 +21,7 @@ settings = load_settings()
 
 
 def load_clinical_data(csv_path: Optional[str] = None) -> pd.DataFrame:
-    csv_path = csv_path or settings["paths"]["raw_tabular"]
+    csv_path = csv_path or "data/clinical_data_fixed.csv"
     return pd.read_csv(csv_path)
 
 

@@ -1,0 +1,16 @@
+{
+  "cnn_final_val_accuracy": 0.5373398144056563,
+  "total_epochs": 20,
+  "total_images": 22629,
+  "class_distribution": {
+    "0": 13313,
+    "1": 2443,
+    "2": 5292,
+    "3": 873,
+    "4": 708
+  },
+  "backbone": "EfficientNetB0 (PyTorch)",
+  "img_size": 224,
+  "batch_size": 8,
+  "framework": "PyTorch"
+}

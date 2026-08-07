@@ -42,13 +42,13 @@ def train_biomarker_pipeline(force_retrain: bool = False) -> str:
     print(f"[train] Accuracy: {acc * 100:.2f}%")
     print(report)
 
-    print(f"[train] Saving model    → {MODEL_PATH}")
+    print(f"[train] Saving model    -> {MODEL_PATH}")
     save_biomarker_model(model, MODEL_PATH)
 
-    print(f"[train] Saving scaler   → {SCALER_PATH}")
+    print(f"[train] Saving scaler   -> {SCALER_PATH}")
     joblib.dump(scaler, SCALER_PATH)
 
-    print(f"[train] Saving features → {FEATURES_PATH}")
+    print(f"[train] Saving features -> {FEATURES_PATH}")
     with open(FEATURES_PATH, "w") as f:
         json.dump({"features": list(feature_names)}, f, indent=2)
 
